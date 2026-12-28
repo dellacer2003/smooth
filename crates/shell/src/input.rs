@@ -517,20 +517,45 @@ impl App {
 
     fn slide(&mut self, s: &Slide, r: Rect, thick: bool, x: f32) {
         let v = if thick { (x - r.x - r.h / 2.0) / (r.w - r.h) } else { (x - r.x) / r.w };
-        self.slide_to(s, v.clamp(0.0, 1.0));
+        let v = v.clamp(0., 1.);
+        // A vertical pointer movement over the track should not republish the
+        // same volume or rebuild the whole popup. Drag release still syncs.
+        let sound = &self.st.sound;
+        let unchanged = match s {
+            Slide::Volume(id) => sound.device == *id && sound.volume == v && sound.muted == (v <= 0.001),
+            Slide::Mic(id) => sound.mic.device == *id && sound.mic.level.is_some_and(|(current, _)| current == v),
+            Slide::App(target) => sound.sessions.iter().any(|row| row.target == *target && row.volume == v && !row.mixed && !row.muted),
+            _ => false,
+        };
+        if !unchanged {
+            self.slide_to(s, v);
+        }
     }
     pub fn slide_to(&mut self, s: &Slide, v: f32) {
         match s {
-            Slide::Volume => {
-                if self.st.sound.muted && v > 0.0 {
-                    let _ = self.to.audio.send(audio::Cmd::ToggleMute);
+            Slide::Volume(id) => {
+                if self.st.sound.device == *id {
+                    (self.st.sound.volume, self.st.sound.muted) = (v, v <= 0.001);
+                    let _ = self.to.audio.send(audio::Cmd::Volume(id.clone(), v));
+                    self.dirty |= topic::SOUND;
                 }
-                (self.st.sound.volume, self.st.sound.muted) = (v, false);
-                let _ = self.to.audio.send(audio::Cmd::Volume(v));
-                self.dirty |= topic::SOUND;
+            }
+            Slide::Mic(id) => {
+                if self.st.sound.mic.device == *id {
+                    if let Some((level, _)) = &mut self.st.sound.mic.level {
+                        *level = v;
+                    }
+                    let _ = self.to.audio.send(audio::Cmd::MicVolume(id.clone(), v));
+                    self.dirty |= topic::SOUND;
+                }
+            }
+            Slide::TabGain(key) => {
+                crate::browser::send(&self.st, key, serde_json::json!({"op":"gain","value":v}));
             }
             Slide::App(exe) => {
-                for x in self.st.sound.sessions.iter_mut().filter(|x| x.exe == *exe) {
+                for x in self.st.sound.sessions.iter_mut().filter(|x| x.target == *exe) {
+                    x.muted = false;
+                    x.mixed = false;
                     x.volume = v;
                 }
                 let _ = self.to.audio.send(audio::Cmd::Session(exe.clone(), v));
@@ -554,6 +579,9 @@ impl App {
         }
     }
     fn slide_end(&mut self, s: &Slide) {
+        if matches!(s, Slide::App(_) | Slide::Mic(_) | Slide::Volume(_)) {
+            let _ = self.to.audio.send(audio::Cmd::Sync);
+        }
         // A song is moved once, when the finger lifts.
         if let (Slide::Seek, Some(t)) = (s, &self.st.track) {
             let _ = self.to.media.send(smooth_platform::media::Cmd::Seek(t.position));
@@ -1071,7 +1099,7 @@ impl App {
             Key::VolumeUp => self.volume(2),
             Key::VolumeDown => self.volume(-2),
             Key::Mute => {
-                let _ = self.to.audio.send(audio::Cmd::ToggleMute);
+                let _ = self.to.audio.send(audio::Cmd::Mute(self.st.sound.device.clone(), !self.st.sound.muted));
                 self.st.sound.muted ^= true;
                 self.volume_shown();
             }

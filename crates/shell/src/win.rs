@@ -73,6 +73,13 @@ pub enum Ev {
 pub enum Call {
     Show = 1,
     Quit = 2,
+    Audio = 3,
+}
+
+impl Call {
+    fn from_message(value: usize) -> Option<Self> {
+        [Self::Show, Self::Quit, Self::Audio].into_iter().find(|c| *c as usize == value)
+    }
 }
 
 thread_local! {
@@ -276,7 +283,11 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             STRIP => push(Ev::Shell(4, 0)),
             _ if m == shell && shell != 0 => push(Ev::Shell(w.0 as u32, l.0)),
             _ if m == explorer && explorer != 0 => push(Ev::Explorer),
-            _ if m == call && call != 0 => push(Ev::Call(if w.0 == Call::Quit as usize { Call::Quit } else { Call::Show })),
+            _ if m == call && call != 0 => {
+                if let Some(command) = Call::from_message(w.0) {
+                    push(Ev::Call(command));
+                }
+            }
             _ => return DefWindowProcW(h, m, w, l),
         }
         LRESULT(0)
@@ -500,6 +511,14 @@ pub fn call(c: Call) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn main_instance_requests_are_distinct() {
+        assert_eq!(Call::from_message(1), Some(Call::Show));
+        assert_eq!(Call::from_message(2), Some(Call::Quit));
+        assert_eq!(Call::from_message(Call::Audio as usize), Some(Call::Audio));
+        assert_eq!(Call::from_message(0), None);
+    }
+
     #[test]
     fn utf16_cursor_handles_cjk_and_surrogates() {
         assert_eq!(utf16_to_char_offset("hai'hao", 3), 3);

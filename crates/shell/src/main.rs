@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod acts;
 mod app;
+mod browser;
 mod clips;
 mod drop;
 mod guard;
@@ -21,6 +22,7 @@ mod uia;
 mod update;
 mod views;
 mod win;
+mod wire;
 
 use smooth_platform::{taskbar, util};
 use std::time::{Duration, Instant};
@@ -29,6 +31,8 @@ use windows::Win32::UI::HiDpi::*;
 
 const HELP: &str = "smooth [option]
   (nothing)     start, or open the settings of the running copy
+  --audio       open the volume mixer in the main Smooth app
+  --mixer       open just the audio mixer in a separate instance
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
   --quit        end the running copy
   --restore     bring the Windows taskbar back
@@ -56,7 +60,12 @@ fn main() {
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     smooth_core::i18n::set_language(util::system_look().language);
     match first {
-        "" | "--try" => run(first == "--try"),
+        "" | "--try" | "--audio" => run(first == "--try", false, first == "--audio"),
+        "--mixer" => {
+            // A separate instance cannot take over the user's existing bar.
+            std::env::set_var("SMOOTH_HOME", util::data_dir().join("AudioMixer"));
+            run(true, true, false);
+        }
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {
                 eprintln!("{e}");
@@ -85,11 +94,11 @@ fn main() {
     }
 }
 
-fn run(trial: bool) {
+fn run(trial: bool, mixer_only: bool, open_audio: bool) {
     let since = Instant::now();
     while !guard::alone() {
         // The other copy may be about to end. Then this one takes its place.
-        match win::call(win::Call::Show) {
+        match win::call(if open_audio { win::Call::Audio } else { win::Call::Show }) {
             Some(pid) if !guard::ended(pid, Duration::from_millis(1500)) => return,
             _ if since.elapsed() > Duration::from_secs(5) => return,
             _ => std::thread::sleep(Duration::from_millis(50)),
@@ -97,7 +106,7 @@ fn run(trial: bool) {
     }
     let var = |k: &str| std::env::var(k).ok();
     let screens = var("SMOOTH_SCREEN").map_or(0, |s| s.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter(|n| *n < 32).fold(0, |bits, n| bits | 1 << n));
-    let how = app::Run { trial, hands_off: var("SMOOTH_TEST").is_some(), screens };
+    let how = app::Run { trial, mixer_only, hands_off: var("SMOOTH_TEST").is_some(), screens };
     if !trial {
         // A copy that did not end properly may have left the taskbar hidden.
         taskbar::give_back(PATIENCE);
@@ -109,7 +118,7 @@ fn run(trial: bool) {
         let _ = std::fs::write(util::data_dir().join("crash.txt"), text);
         before(p);
     }));
-    match std::panic::catch_unwind(|| app::start(how)) {
+    match std::panic::catch_unwind(|| app::start(how, open_audio)) {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
             taskbar::give_back(PATIENCE);

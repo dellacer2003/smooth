@@ -94,6 +94,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             v.extend([
                 i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
                 i(g::APPS, tr("What is on the bar"), Act::Open(What::Settings(Page::Bar))),
+                i(g::SPEAKER, tr("Volume mixer"), Act::Open(What::Quick(Quick::Sound))),
                 None,
                 i(g::SPEED, tr("Task Manager"), Act::Url("taskmgr.exe".into())),
                 i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
@@ -189,5 +190,20 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
         }
         q.cut_left(12.0);
         ui.text(&i.label, q, 13.0, 400, col);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bar_menu_opens_the_integrated_mixer() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let st = State::new(Default::default(), look);
+        let menu = items(&st, 1, &Menu::Bar);
+        let shortcuts: Vec<_> = menu.iter().flatten().filter(|i| matches!(i.act, Act::Open(What::Quick(Quick::Sound)))).collect();
+        assert_eq!(shortcuts.len(), 1);
+        assert_eq!(shortcuts[0].label, super::super::title(&st, &What::Quick(Quick::Sound)));
     }
 }

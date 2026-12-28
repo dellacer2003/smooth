@@ -52,6 +52,47 @@ fn main() {
                     println!("{id}: {:?} {:?}", apps::icon(&id, 64), t.elapsed());
                 }
             }
+            "mixer-bench" => {
+                // Use a dedicated process. Measure this process, not all of Windows.
+                fn cpu_ms() -> f64 {
+                    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+                    let (mut a, mut b, mut k, mut u) = Default::default();
+                    unsafe {
+                        GetProcessTimes(GetCurrentProcess(), &mut a, &mut b, &mut k, &mut u).unwrap();
+                    }
+                    let ticks = |v: windows::Win32::Foundation::FILETIME| ((v.dwHighDateTime as u64) << 32) | v.dwLowDateTime as u64;
+                    (ticks(k) + ticks(u)) as f64 / 10000.
+                }
+                let (tx, rx) = std::sync::mpsc::channel();
+                let audio = audio::start(std::sync::Arc::new(move |s| {
+                    let _ = tx.send(s);
+                }));
+                let receive = || rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+                receive();
+                let now = Instant::now();
+                audio.send(audio::Cmd::Watch(true)).unwrap();
+                let s = receive();
+                println!("open={:?} outputs={} inputs={} sessions={}", now.elapsed(), s.devices.len(), s.mic.devices.len(), s.sessions.len() + s.mic.sessions.len());
+                let idle = cpu_ms();
+                wait(12000);
+                println!("idle CPU over 12s: {:.2} ms", cpu_ms() - idle);
+                while rx.try_recv().is_ok() {}
+                let cpu = cpu_ms();
+                let mut samples = vec![];
+                for _ in 0..50 {
+                    let at = Instant::now();
+                    audio.send(audio::Cmd::Sync).unwrap();
+                    receive();
+                    samples.push(at.elapsed());
+                }
+                samples.sort();
+                println!("sync p50={:?} p95={:?} CPU={:.2} ms", samples[24], samples[47], cpu_ms() - cpu);
+                audio.send(audio::Cmd::Watch(false)).unwrap();
+            }
+            "mixer" => {
+                println!("Defaults [render,capture] [console,multimedia,communications] {:?}", audio::defaults());
+                println!("{:#?}", audio::inspect());
+            }
             "audio" => {
                 let tx = audio::start(show("sound"));
                 let _ = tx.send(audio::Cmd::Watch(true));

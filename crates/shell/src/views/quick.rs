@@ -59,7 +59,7 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
         }
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Tray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
-        Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
+        Quick::Sound => (PAD * 2.0 + 48.0 + super::mixer::height(st)).min(620.0),
         Quick::Power => PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
     };
     (W, h.min(ctx.h - 24.0))
@@ -83,9 +83,8 @@ pub fn draw(ui: &mut Ui, q: Quick) {
         Quick::Bluetooth => bluetooth(ui, a),
         Quick::Sound => {
             let mut a = a;
-            head(ui, &mut a, tr("Sound"), None);
-            let st = ui.st;
-            ui.out.body = Some((a, 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)));
+            head(ui, &mut a, tr("Volume mixer"), None);
+            ui.out.body = Some((a, super::mixer::height(ui.st)));
         }
         Quick::Power => power(ui, a),
     }
@@ -94,7 +93,12 @@ pub fn draw(ui: &mut Ui, q: Quick) {
 fn head(ui: &mut Ui, a: &mut Rect, title: &str, switch: Option<(bool, Act)>) {
     let mut h = a.cut_top(36.0);
     a.cut_top(12.0);
-    ui.icon_button(h.cut_left(34.0).center(32.0, 32.0), g::BACK, tr("Back"), Act::Open(What::Quick(Quick::Main)));
+    let button = h.cut_left(34.).center(32., 32.);
+    if ui.st.mixer_only {
+        ui.icon_button(button, g::CLOSE, tr("Close"), Act::Close);
+    } else {
+        ui.icon_button(button, g::BACK, tr("Back"), Act::Open(What::Quick(Quick::Main)));
+    }
     h.cut_left(8.0);
     if let Some((on, act)) = switch {
         ui.toggle(h.cut_right(46.0), 0.0, 12.0, on, title, act);
@@ -181,7 +185,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
         tr("Sound"),
         out.map_or(tr("No output"), |d| &d.name),
         !st.sound.muted && out.is_some(),
-        Act::Mute,
+        Act::Audio(smooth_platform::audio::Cmd::Mute(st.sound.device.clone(), !st.sound.muted)),
         Some(Act::Open(What::Quick(Quick::Sound))),
     );
     let plan = st.mode.map(mode_name).or(st.plans.iter().find(|p| p.active).map(|p| p.name.as_str())).unwrap_or("");
@@ -195,7 +199,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
     let mut volume = a.cut_top(38.0);
     let button = volume.cut_right(38.0);
     volume.cut_right(6.0);
-    ui.slider(volume, if st.sound.muted { 0.0 } else { st.sound.volume }, Some(volume_glyph(st)), tr("Volume"), Slide::Volume);
+    ui.slider(volume, if st.sound.muted { 0.0 } else { st.sound.volume }, Some(volume_glyph(st)), tr("Volume"), Slide::Volume(st.sound.device.clone()));
     a.cut_top(10.0);
 
     let label = tr("Volume mixer");
@@ -206,7 +210,11 @@ fn main(ui: &mut Ui, mut a: Rect) {
     // Use the tile area so the volume control and the tray stay under the pointer.
     let mut tiles = a.cut_top(152.0);
     if st.mixer {
-        ui.text(label, tiles.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
+        let header = tiles.cut_top(28.0);
+        let mut title = header.inset(4., 0.);
+        ui.p.icon(g::RIGHT, title.cut_right(22.), 11., c.dim);
+        ui.text(label, title, 12.5, 600, c.dim);
+        ui.spot(header, label, 10., Act::Open(What::Quick(Quick::Sound))).tip = Some(format!("{label} · Win + Ctrl + V"));
         tiles.cut_bottom(12.0);
         ui.out.body = Some((tiles, session_height(st)));
     } else {
@@ -351,7 +359,7 @@ fn power(ui: &mut Ui, mut a: Rect) {
     ui.button(a.cut_top(36.0), None, tr("Power settings"), Kind::Normal, Act::Url("ms-settings:powersleep".into()));
 }
 
-fn choice(ui: &mut Ui, r: Rect, label: &str, on: bool, act: Act) {
+pub(super) fn choice(ui: &mut Ui, r: Rect, label: &str, on: bool, act: Act) {
     let c = ui.c;
     ui.p.fill(r, 12.0, if on { c.accent.alpha(0.22) } else { c.card });
     let mut a = r.inset(14.0, 0.0);
@@ -359,7 +367,9 @@ fn choice(ui: &mut Ui, r: Rect, label: &str, on: bool, act: Act) {
         ui.p.icon(g::CHECK, a.cut_right(20.0), 13.0, c.accent);
     }
     ui.text(label, a, 13.0, if on { 600 } else { 400 }, c.text);
-    ui.spot(r, label, 12.0, act).role = Role::Radio(on);
+    let spot = ui.spot(r, label, 12.0, act);
+    spot.role = Role::Radio(on);
+    spot.tip = Some(label.into());
 }
 
 pub fn body(ui: &mut Ui, q: Quick) {
@@ -421,17 +431,7 @@ pub fn body(ui: &mut Ui, q: Quick) {
                 ui.text(if d.connected { tr("Connected") } else { tr("Paired") }, rect(r.x, r.y + 22.0, r.w, 16.0), 11.5, 400, c.dim);
             }
         }
-        Quick::Sound => {
-            ui.text(tr("Play through"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
-            for d in &st.sound.devices {
-                let r = a.cut_top(44.0).inset(0.0, 2.0);
-                choice(ui, r, &d.name, d.id == st.sound.device, Act::Output(d.id.clone()));
-            }
-            a.cut_top(12.0);
-            ui.text(tr("Apps"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
-            a.cut_top(4.0);
-            sessions(ui, a);
-        }
+        Quick::Sound => super::mixer::draw(ui, a),
         Quick::Main if st.mixer => sessions(ui, a),
         _ => {}
     }
@@ -448,17 +448,33 @@ fn sessions(ui: &mut Ui, mut a: Rect) {
     }
     for s in &st.sound.sessions {
         let mut r = a.cut_top(56.0).inset(4.0, 2.0);
-        let name = if s.exe.is_empty() { tr("System sounds").to_string() } else { st.app_name(&s.exe) };
+        let (mut name, icon_id) = super::mixer::app_info(st, &s.exe);
+        if let Some(d) = st.sound.devices.iter().find(|d| d.id == s.target.endpoint) {
+            name = format!("{name} · {}", d.name);
+        }
         let i = r.cut_left(32.0).center(30.0, 30.0);
         if s.exe.is_empty() {
-            ui.p.icon(g::SPEAKER, i, 18.0, c.dim);
+            ui.p.icon(g::HEADPHONES, i, 18.0, c.dim);
         } else {
-            ui.picture(&IconRef::App(s.exe.clone()), i);
+            ui.picture(&IconRef::App(icon_id.into()), i);
         }
-        ui.spot(i, &format!("{} {name}", if s.muted { tr("Unmute") } else { tr("Mute") }), 9.0, Act::MuteApp(s.exe.clone(), !s.muted)).role = Role::Toggle(s.muted);
+        ui.spot(i, &format!("{} {name}", if s.muted { tr("Unmute") } else { tr("Mute") }), 9.0, Act::Audio(smooth_platform::audio::Cmd::SessionMute(s.target.clone(), !s.muted))).role =
+            Role::Toggle(s.muted);
         r.cut_left(12.0);
         let mut top = r.cut_top(24.0);
-        ui.right(&if s.muted { tr("Muted").to_string() } else { percent(s.volume) }, top.cut_right(64.0), 11.5, 400, c.dim);
+        ui.right(
+            &if s.mixed {
+                "—".into()
+            } else if s.muted {
+                tr("Muted").to_string()
+            } else {
+                percent(s.volume)
+            },
+            top.cut_right(64.0),
+            11.5,
+            400,
+            c.dim,
+        );
         ui.text(&name, top, 12.5, 600, c.text);
         let line = r.cut_top(18.0);
         let v = if s.muted { 0.0 } else { s.volume };
@@ -466,7 +482,7 @@ fn sessions(ui: &mut Ui, mut a: Rect) {
         ui.p.fill(b, 3.0, c.track);
         ui.p.fill(rect(b.x, b.y, (b.w * v).max(6.0), 6.0), 3.0, c.accent);
         ui.p.circle(b.x + 6.0 + (b.w - 12.0) * v, b.cy(), 7.0, c.accent.mix(c.text, 0.35));
-        let s = ui.spot(line, &name, 0.0, Act::Slide(Slide::App(s.exe.clone())));
+        let s = ui.spot(line, &name, 0.0, Act::Slide(Slide::App(s.target.clone())));
         s.role = Role::Slider;
         s.glow = None;
         s.value = v;
@@ -486,7 +502,7 @@ mod tests {
         st.mixer = true;
         assert_eq!(size(&st, ctx, Quick::Main), closed);
         assert_eq!(session_height(&st), 56.0);
-        st.sound.sessions = vec![smooth_platform::audio::Session { exe: String::new(), volume: 0.5, muted: false, playing: true }; 10];
+        st.sound.sessions = vec![smooth_platform::audio::Session { exe: String::new(), volume: 0.5, muted: false, playing: true, ..Default::default() }; 10];
         assert_eq!(size(&st, ctx, Quick::Main), closed);
         assert_eq!(session_height(&st), 560.0);
     }

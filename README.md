@@ -59,6 +59,8 @@ this pace. The numbers come from what other programs keep on your computer: [T3 
 **Agents.** If you let several of them work in T3 Code, the pill can tell you when one is done, has a question or needs your
 permission, and a click opens that thread. Off until you switch it on under *Notifications*.
 
+**Audio Mixer** (Win+Ctrl+V, the bar’s right-click menu or `smooth.exe --audio`) lists playback across active outputs and apps using a microphone. Microphone volume and mute apply to everyone using the device. Expand an app to select its output and input independently. The mixer reads and writes Windows per-app preferences. An optional [Chrome/Edge extension](browser/README.md) adds tab controls.
+
 **Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume for every app, brightness (external monitors too), power
 mode, colour picker, night light, and the icons other programs keep in the notification area.
 
