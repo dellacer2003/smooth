@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "Smooth Audio",
+  "version": "0.2.0",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAthGLxA5wLrzi2w86KXfEnxKE5/R/l21dOx1bxjqzB2SnXZrM1Wff4g7Lpqj9B9b8S9NNC0+4IEyE0gprL9hQmpnE+F247tjtHR/EmJzLW38KaucA9kUm4kRj1x3Z8eJ315huIVkYXFf5HvuqVkCxubtQT8l8mPRPIOJhpeQ2pjLjeiwtXNva2LNtPr0keT7tE2Bs+yS2npTj7qRYUG10tPSNgNQQmjoiVYHcFi1vJ7oMY75jlV4cSjEWN3Mj5HwMH67NoU3pSZ+/4FAdElEsfxwzZkuqm+nVc/r6f7EoGYMOl25Li1Ci6D8X+kWfsBIQcr0crrvX5hYwxxzThMOfkwIDAQAB",
+  "permissions": ["nativeMessaging","activeTab","offscreen","tabCapture"],
+  "optional_permissions": ["tabs"],
+  "incognito": "not_allowed",
+  "action": {"default_popup":"popup.html"},
+  "background":{"service_worker":"worker.js","type":"module"},
+  "content_scripts":[{"matches":["http://127.0.0.1/*"],"js":["site.js"]}]
+}

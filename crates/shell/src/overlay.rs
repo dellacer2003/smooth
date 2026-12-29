@@ -102,7 +102,7 @@ pub fn place_of(st: &State, sh: &Shared, ctx: Ctx, p: &Panel, apps: Option<Rect>
             let middle = Seat { at: edge.turn(screen).0 / 2.0, ..Default::default() };
             layout::above(st, ctx, edge.place(screen, middle), s, 10.0)
         }
-        w if in_the_middle(w) => layout::middle(ctx, s),
+        w if in_the_middle(st, w) => layout::middle(ctx, s),
         w if centred(st, w) => views::start::middle(st, ctx, s),
         What::StartFolder(_) => p.from.center(s.0, s.1),
         What::Note => p.from,
@@ -118,8 +118,8 @@ pub fn place_of(st: &State, sh: &Shared, ctx: Ctx, p: &Panel, apps: Option<Rect>
 fn centred(st: &State, w: &What) -> bool {
     *w == What::Start && st.cfg.search.start_at == StartAt::Middle
 }
-pub fn in_the_middle(w: &What) -> bool {
-    matches!(w, What::Settings(_) | What::Welcome(_) | What::Switcher)
+pub fn in_the_middle(st: &State, w: &What) -> bool {
+    st.mixer_only || matches!(w, What::Settings(_) | What::Welcome(_) | What::Switcher)
 }
 
 /// Room around the bar for its shadow, for magnified apps and for the light where the pointer calls it.
@@ -726,7 +726,7 @@ impl Overlay {
 
         // What floats: at most one popover, one sheet, one menu, one tooltip.
         let floating =
-            |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| grown.is_none() && in_the_middle(&p.what) == sheet).map(|p| Panel { from: layout::anchored(&p.what, p.from, &places), ..p });
+            |p: &Option<Panel>, sheet: bool| p.clone().filter(|p| grown.is_none() && in_the_middle(st, &p.what) == sheet).map(|p| Panel { from: layout::anchored(&p.what, p.from, &places), ..p });
         let apps = places.iter().find(|i| i.0 == Island::Apps && st.cfg.bar.magnify).map(|i| i.1);
         let at_bar = st.cfg.switcher.place == SwitcherAt::Bar && panel.as_ref().is_some_and(|p| p.what == What::Switcher);
         let rect_of = |p: &Panel| place_of(st, &sh, cx.ctx, p, apps);
@@ -1011,7 +1011,7 @@ impl Overlay {
         if self.covers {
             v.push((0, 0, self.m.w, self.m.h, 0));
         }
-        if self.side != Side::Here && !self.kept_off {
+        if !st.mixer_only && self.side != Side::Here && !self.kept_off {
             // A thread at the edge brings the bar back.
             let r = strip_rect(&Monitor { x: 0, y: 0, ..self.m.clone() }, self.edge, self.strip());
             v.push(match self.edge {

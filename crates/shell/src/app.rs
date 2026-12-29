@@ -185,6 +185,7 @@ struct AgentsOf {
 /// What must be written to disk.
 #[derive(Default)]
 pub struct Unsaved {
+    pub mixer: bool,
     pub config: bool,
     pub todos: bool,
     pub own: bool,
@@ -252,6 +253,7 @@ impl Services {
 pub struct Run {
     /// Beside the Windows taskbar: no keys taken, nothing hidden.
     pub trial: bool,
+    pub mixer_only: bool,
     /// Never take the keyboard; for automatic checks.
     pub hands_off: bool,
     /// Only on these screens: the first is bit 0. None of them means whatever the settings say.
@@ -430,11 +432,31 @@ fn shared(apps: &[os::apps::App]) -> Vec<&str> {
     apps.iter().map(|a| if a.shared { a.name.as_str() } else { "" }).collect()
 }
 
+// The standalone mixer keeps its data separate but follows Smooth's language.
+// Read without Config::load so a malformed main config cannot trigger a backup.
+fn mixer_language(cfg: &mut Config, home: &std::path::Path) {
+    if cfg.general.language == smooth_core::i18n::AUTO {
+        if let Some(text) = home.parent().and_then(|dir| store::read(&dir.join("config.toml"))) {
+            cfg.general.language = Config::parse(&text).general.language;
+        }
+    }
+}
+
 impl App {
     pub fn new(run: Run) -> Result<App> {
         let _ = std::fs::create_dir_all(util::data_dir());
         let config_at = written(&file(CONFIG));
-        let cfg = Config::load(&file(CONFIG));
+        let mut cfg = Config::load(&file(CONFIG));
+        if run.mixer_only {
+            mixer_language(&mut cfg, &util::data_dir());
+            cfg.bar.floating_panels = true;
+            cfg.bar.hide = Hide::Always;
+            cfg.feeds.clipboard = false;
+            cfg.home.notifications = false;
+            cfg.alerts.in_pill = false;
+            cfg.alerts.codes = false;
+            cfg.general.updates = false;
+        }
         let look = util::system_look();
         win::register()?;
         let host = win::host()?;
@@ -442,19 +464,23 @@ impl App {
         let gfx = Gfx::new()?;
         gfx.shared.set_family(&cfg.look.font);
         let mut st = State::new(cfg, look);
-        st.user = util::user_name();
-        st.todos = store::load(&file(TODOS));
-        st.own = store::load(&file(OWN));
-        st.stash = store::load_with(&file(STASH), vault::unseal);
-        st.stash.most = Some(st.cfg.feeds.remember);
-        st.screen = store::load(&file(SCREEN));
-        st.habits = store::load(&file(HABITS));
-        st.contrast = util::contrast();
-        st.battery = power::battery();
-        st.claude_ready = crate::install::claude_ready();
-        st.autostart = crate::install::autostart();
-        st.installed = crate::install::installed();
-        media::quiet(&st.cfg.pill.quiet);
+        st.mixer_only = run.mixer_only;
+        st.mixer_expanded = store::load(&file("mixer-expanded.json"));
+        if !run.mixer_only {
+            st.user = util::user_name();
+            st.todos = store::load(&file(TODOS));
+            st.own = store::load(&file(OWN));
+            st.stash = store::load_with(&file(STASH), vault::unseal);
+            st.stash.most = Some(st.cfg.feeds.remember);
+            st.screen = store::load(&file(SCREEN));
+            st.habits = store::load(&file(HABITS));
+            st.contrast = util::contrast();
+            st.battery = power::battery();
+            st.claude_ready = crate::install::claude_ready();
+            st.autostart = crate::install::autostart();
+            st.installed = crate::install::installed();
+            media::quiet(&st.cfg.pill.quiet);
+        }
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
@@ -567,6 +593,13 @@ impl App {
             pins_were: vec![],
             quit: false,
         };
+        if run.mixer_only {
+            a.look();
+            a.build()?;
+            crate::browser::listen(&a.link, true);
+            a.open(What::Quick(Quick::Sound), None, None);
+            return Ok(a);
+        }
         a.tidy();
         if a.st.stash.forget_codes() {
             a.unsaved.stash = true;
@@ -579,6 +612,7 @@ impl App {
         // take_over reserves space after asking Explorer to hide its bar. Reserving it
         // in build would queue a strip helper per screen ahead of that request.
         a.take_over();
+        crate::browser::listen(&a.link, false);
         // Everything else arrives while the bar is already there.
         a.banners();
         wins::watch(a.link.post(Msg::Windows));
@@ -1198,7 +1232,7 @@ impl App {
                 // Clicking anywhere else closes what is open. If it is on another screen, the keyboard has only gone there.
                 let here = |p: &Option<Panel>| p.as_ref().is_some_and(|p| self.screen(p.monitor).is_none_or(|s| s.input == h));
                 // What is in the middle of the screen is a window of its own, and stays next to the others.
-                if !on && !self.soft && here(&self.shown.panel) && !self.panel().is_some_and(in_the_middle) {
+                if !on && !self.soft && here(&self.shown.panel) && !self.panel().is_some_and(|p| in_the_middle(&self.st, p)) {
                     self.close(false);
                 } else if !on {
                     if here(&self.shown.menu) {
@@ -1321,6 +1355,8 @@ impl App {
                 self.save_now();
             }
             Ev::Call(Call::Quit) => self.quit(),
+            Ev::Call(Call::Audio) => self.open(What::Quick(Quick::Sound), None, None),
+            Ev::Call(Call::Show) if self.run.mixer_only => self.open(What::Quick(Quick::Sound), None, None),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
             Ev::Drop(h, load, at, files, pictures, text) => self.dropped(h, load, at, files, pictures, text),
             Ev::Drag(h, load, at) => self.dragged(h, load, at),
@@ -1601,13 +1637,28 @@ impl App {
                     s.levels(&v, Duration::from_millis(60));
                 }
             }
+            Msg::Browser(id, connection) => {
+                if let Some(connection) = connection {
+                    st.browsers.insert(id, connection);
+                } else {
+                    st.browsers.remove(&id);
+                }
+                self.dirty |= topic::SOUND;
+            }
             Msg::Sound(mut s) => {
                 let louder = s.stepped.take().and_then(|(exe, v)| Some((st.owner.get(&st.wins.iter().find(|w| w.exe == exe)?.hwnd)?.clone(), v)));
                 // While a slider is being dragged it knows better.
-                let mine = matches!(&self.grab, crate::input::Grab::Slide(Slide::Volume | Slide::App(_), ..));
+                let mine = matches!(&self.grab, crate::input::Grab::Slide(Slide::Volume(_) | Slide::App(_) | Slide::Mic(_), ..));
                 if !mine && st.sound != s {
                     let turned = st.sound.device == s.device && (st.sound.volume, st.sound.muted) != (s.volume, s.muted);
                     smooth_platform::indicator::volume_ends(s.volume <= 0.0 || s.volume >= 1.0);
+                    for session in s.sessions.iter().chain(&s.mic.sessions) {
+                        let exe = &session.exe;
+                        if exe.contains(":\\") && !st.names.contains_key(exe) {
+                            st.names.insert(exe.clone(), util::file_stem(exe));
+                            jobs::describe(&self.link, exe.clone());
+                        }
+                    }
                     st.sound = s;
                     self.dirty |= topic::SOUND;
                     // The first news only says how things are.
@@ -1820,7 +1871,7 @@ impl App {
             }
             Msg::Name(exe, name) => {
                 st.names.insert(exe, name);
-                self.dirty |= topic::APPS | topic::STATS;
+                self.dirty |= topic::APPS | topic::STATS | topic::SOUND;
             }
             Msg::Recent(v) => {
                 st.recent = v;
@@ -2128,6 +2179,9 @@ impl App {
                 self.reserve();
             }
             self.failed = 0;
+            if self.run.mixer_only {
+                self.open(What::Quick(Quick::Sound), None, None);
+            }
         } else {
             self.after(Tick::Display, 2000);
             self.failed += 1;
@@ -2557,20 +2611,28 @@ impl App {
             // As the taskbar of Windows does, until somebody has looked.
             let called = away && !full && self.st.cfg.bar.on_alert && self.st.alerts(id) && !self.quiet();
             let s = &self.screens[n];
-            let panel = self.shown.panel.as_ref().filter(|p| p.monitor == id).map(|p| in_the_middle(&p.what));
+            let panel = self.shown.panel.as_ref().filter(|p| p.monitor == id).map(|p| in_the_middle(&self.st, &p.what));
             let cargo = self.shown.cargo.as_ref().is_some_and(|c| s.concerns(c)) || self.taking.as_ref().is_some_and(|t| s.touches(t.size, t.at));
             let menu = self.shown.menu.as_ref().is_some_and(|p| p.monitor == id);
             // A screenshot preview can float above the pill while the other islands stay hidden.
             let shot = panel.is_some() && self.panel() == Some(&What::Shot);
             // Nor does the pill, while it is pointed at.
             let pointed = s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(Island::Pill), _)) if w == s.input);
-            let side = Side::of(Scene {
-                away,
-                revealed: self.revealed == Some(id),
-                used: called || panel == Some(false) && !shot || panel.is_none() && menu,
-                middle: panel == Some(true) || cargo || s.card(&self.st).is_some() || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
-                news: pointed || shot || self.news(id, full),
-            });
+            let side = if self.run.mixer_only {
+                if panel.is_some() {
+                    Side::Panel
+                } else {
+                    Side::Gone
+                }
+            } else {
+                Side::of(Scene {
+                    away,
+                    revealed: self.revealed == Some(id),
+                    used: called || panel == Some(false) && !shot || panel.is_none() && menu,
+                    middle: panel == Some(true) || cargo || s.card(&self.st).is_some() || self.shown.picker.as_ref().is_some_and(|p| p.monitor == id),
+                    news: pointed || shot || self.news(id, full),
+                })
+            };
             if s.side != side {
                 let from = self.along(&self.screens[n]);
                 self.screens[n].step_aside(&self.st, self.motion, side, from);
@@ -2777,6 +2839,7 @@ impl App {
         if matches!(w, What::Quick(Quick::Main | Quick::Tray) | What::Widget(Island::Tray)) {
             tray::ask_again();
         }
+        self.st.picker = None;
         match w {
             What::Start => {
                 self.st.start_folder = None;
@@ -2858,6 +2921,9 @@ impl App {
         self.close_menu();
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
+        if self.run.mixer_only {
+            self.quit = true;
+        }
         self.cover();
         match p.what {
             What::Switcher => self.clear_switch(),
@@ -3654,6 +3720,9 @@ impl App {
         let u = std::mem::take(&mut self.unsaved);
         let (st, to) = (&self.st, &self.writer);
         let mut ok = true;
+        if u.mixer {
+            ok &= store::save(&file("mixer-expanded.json"), &st.mixer_expanded).is_ok();
+        }
         if u.config {
             ok &= st.cfg.text().and_then(|t| to.write(file(CONFIG), t.into_bytes(), |b| b)).is_ok();
         }
@@ -3706,6 +3775,11 @@ impl App {
         wins::let_banner();
         // From now on nobody is told that this copy is running, so another one can take its place.
         win::destroy(self.host);
+        if self.run.mixer_only {
+            self.save();
+            self.screens.clear();
+            return;
+        }
         self.screen_time();
         self.save_now();
         audio::stop_listening();
@@ -3745,14 +3819,18 @@ fn taken(covered: &[isize], screen: isize) -> bool {
 }
 
 /// Start the interface and stay in it until the end.
-pub fn start(run: Run) -> Result<()> {
+pub fn start(run: Run, open_audio: bool) -> Result<()> {
     unsafe { RoInitialize(RO_INIT_SINGLETHREADED)? };
     // Animations need it for as long as the thread runs.
     let _queue =
         unsafe { CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })? };
     // For dragging things onto the bar.
     unsafe { windows::Win32::System::Ole::OleInitialize(None)? };
-    App::new(run)?.main_loop();
+    let mut app = App::new(run)?;
+    if open_audio && app.st.cfg.general.welcomed {
+        app.open(What::Quick(Quick::Sound), None, None);
+    }
+    app.main_loop();
     Ok(())
 }
 
@@ -3803,6 +3881,27 @@ mod tests {
         let all = [win(1, true), win(2, false), win(3, false)];
         let seen = |behind: &[isize]| in_sight(&all, behind).map(|w| w.hwnd).collect::<Vec<_>>();
         assert_eq!((seen(&[]), seen(&[2])), (vec![2, 3], vec![3]));
+    }
+    #[test]
+    fn standalone_mixer_inherits_only_language() {
+        let dir = std::env::temp_dir().join(format!("smooth-mixer-language-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let home = dir.join("AudioMixer");
+        for locale in smooth_core::i18n::locales() {
+            let text = format!("[general]\nname = 'Main'\nlanguage = '{}'\n", locale.code);
+            std::fs::write(&path, &text).unwrap();
+            let mut cfg = Config::default();
+            mixer_language(&mut cfg, &home);
+            assert_eq!(cfg.general.language, locale.code);
+            assert!(cfg.general.name.is_empty());
+            cfg.general.language = "vi".into();
+            mixer_language(&mut cfg, &home);
+            assert_eq!(cfg.general.language, "vi");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

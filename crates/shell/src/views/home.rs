@@ -351,13 +351,13 @@ fn loudness(ui: &mut Ui, mut r: Rect, source: &str) {
     let programs = windows.chain(app.map(|a| (a.id.as_str(), a.target.as_str())));
     let mixer = &st.sound.sessions;
     let found = smooth_core::tasks::media_audio(source, mixer.iter().map(|s| s.exe.as_str()), programs, app.map_or("", |a| a.place.trim_end_matches('\\')));
-    let Some(s) = found.and_then(|exe| mixer.iter().find(|s| s.exe == exe)) else { return };
+    let Some(s) = found.and_then(|exe| mixer.iter().filter(|s| s.exe == exe).min_by_key(|s| (!s.playing, s.target.endpoint != st.sound.device))) else { return };
     let (name, v) = (player_name(st, source), if s.muted { 0.0 } else { s.volume.clamp(0.0, 1.0) });
     let icon = ui.icon_button(
         r.cut_left(28.0).center(28.0, 28.0),
         if s.muted { g::MUTE } else { super::bar::loud(v) },
         &format!("{} {name}", if s.muted { tr("Unmute") } else { tr("Mute") }),
-        Act::MuteApp(s.exe.clone(), !s.muted),
+        Act::Audio(smooth_platform::audio::Cmd::SessionMute(s.target.clone(), !s.muted)),
     );
     icon.role = Role::Toggle(s.muted);
     let line = rect(r.x + 4.0, r.y, r.w - 10.0, r.h);
@@ -365,7 +365,7 @@ fn loudness(ui: &mut Ui, mut r: Rect, source: &str) {
     ui.p.fill(bar, 2.0, c.track);
     ui.p.fill(rect(bar.x, bar.y, (bar.w * v).max(4.0), 4.0), 2.0, c.dim);
     ui.p.circle(bar.x + bar.w * v, bar.cy(), 5.0, c.text);
-    let spot = ui.spot(line, &pair(tr("Volume"), &name), 0.0, Act::Slide(Slide::App(s.exe.clone())));
+    let spot = ui.spot(line, &pair(tr("Volume"), &name), 0.0, Act::Slide(Slide::App(s.target.clone())));
     (spot.role, spot.glow, spot.value) = (Role::Slider, None, v);
     spot.tip = Some(format!("{name}{}{}", smooth_core::i18n::comma(), super::bar::percent(v)));
 }

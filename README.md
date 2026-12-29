@@ -82,6 +82,8 @@ While a USB stick, a card or an external disk is plugged in, it has a line there
 goes to the next. The clock can have seconds and other dates, the batteries of your Bluetooth devices can be small rings, and what
 you do not need can be hidden, all under *Settings → Islands*.
 
+**Audio Mixer** (Win+Ctrl+V, the bar’s right-click menu or `smooth.exe --audio`) lists playback across active outputs and apps using a microphone. Microphone volume and mute apply to everyone using the device. Expand an app to select its output and input independently. The mixer reads and writes Windows per-app preferences. An optional [Chrome/Edge extension](browser/README.md) adds tab controls.
+
 ![Light theme: weather, home panel and Start](docs/images/light.jpg)
 
 Colours follow the wallpaper. There is a dark and a light theme, keyboard control everywhere, names and values for screen readers,

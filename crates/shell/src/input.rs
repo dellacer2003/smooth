@@ -683,7 +683,7 @@ impl App {
             if self.screens[n].on_band(&self.st, x, y) {
                 if button == Button::Right {
                     self.open_menu(What::Menu(Menu::Bar), self.screens[n].m.id, x, y);
-                } else if !self.panel().is_some_and(in_the_middle) {
+                } else if !self.panel().is_some_and(|p| in_the_middle(&self.st, p)) {
                     self.close(true);
                 }
             }
@@ -915,21 +915,46 @@ impl App {
     fn slide(&mut self, s: &Slide, r: Rect, thick: bool, x: f32) {
         let x = if self.leftward(s) { r.x + r.right() - x } else { x };
         let v = if thick { (x - r.x - r.h / 2.0) / (r.w - r.h) } else { (x - r.x) / r.w };
-        self.slide_to(s, v.clamp(0.0, 1.0));
+        let v = v.clamp(0., 1.);
+        // A vertical pointer movement over the track should not republish the
+        // same volume or rebuild the whole popup. Drag release still syncs.
+        let sound = &self.st.sound;
+        let unchanged = match s {
+            Slide::Volume(id) => sound.device == *id && sound.volume == v && sound.muted == (v <= 0.001),
+            Slide::Mic(id) => sound.mic.device == *id && sound.mic.level.is_some_and(|(current, _)| current == v),
+            Slide::App(target) => sound.sessions.iter().any(|row| row.target == *target && row.volume == v && !row.mixed && !row.muted),
+            _ => false,
+        };
+        if !unchanged {
+            self.slide_to(s, v);
+        }
     }
     pub fn slide_to(&mut self, s: &Slide, v: f32) {
         match s {
-            Slide::Volume => {
-                if self.st.sound.muted && v > 0.0 {
-                    let _ = self.to.audio.send(audio::Cmd::ToggleMute);
+            Slide::Volume(id) => {
+                if self.st.sound.device == *id {
+                    (self.st.sound.volume, self.st.sound.muted) = (v, v <= 0.001);
+                    let _ = self.to.audio.send(audio::Cmd::Volume(id.clone(), v));
+                    self.dirty |= topic::SOUND;
                 }
-                (self.st.sound.volume, self.st.sound.muted) = (v, false);
-                let _ = self.to.audio.send(audio::Cmd::Volume(v));
-                self.dirty |= topic::SOUND;
+            }
+            Slide::Mic(id) => {
+                if self.st.sound.mic.device == *id {
+                    if let Some((level, _)) = &mut self.st.sound.mic.level {
+                        *level = v;
+                    }
+                    let _ = self.to.audio.send(audio::Cmd::MicVolume(id.clone(), v));
+                    self.dirty |= topic::SOUND;
+                }
+            }
+            Slide::TabGain(key) => {
+                crate::browser::send(&self.st, key, serde_json::json!({"op":"gain","value":v}));
             }
             Slide::App(exe) => {
-                for x in self.st.sound.sessions.iter_mut().filter(|x| x.exe == *exe) {
-                    (x.volume, x.muted) = (v, false);
+                for x in self.st.sound.sessions.iter_mut().filter(|x| x.target == *exe) {
+                    x.muted = false;
+                    x.mixed = false;
+                    x.volume = v;
                 }
                 let _ = self.to.audio.send(audio::Cmd::Session(exe.clone(), v));
                 self.dirty |= topic::SOUND;
@@ -963,6 +988,9 @@ impl App {
         }
     }
     fn slide_end(&mut self, s: &Slide) {
+        if matches!(s, Slide::App(_) | Slide::Mic(_) | Slide::Volume(_)) {
+            let _ = self.to.audio.send(audio::Cmd::Sync);
+        }
         match (s, &self.st.track) {
             // A song is moved once, when the finger lifts.
             (Slide::Seek, Some(t)) => {
@@ -970,7 +998,7 @@ impl App {
             }
             // And so are the windows that end above the bar.
             (Slide::Distance | Slide::Size, _) => self.later(Tick::Settled, 300),
-            (Slide::Volume, _) if self.st.cfg.quick.chime => {
+            (Slide::Volume(_), _) if self.st.cfg.quick.chime => {
                 let _ = self.to.audio.send(audio::Cmd::Chime);
             }
             _ => {}
@@ -1052,7 +1080,7 @@ impl App {
     }
     /// Can this island be dragged now? The settings may stay open meanwhile: they are what says that it can.
     fn can_drag(&self, n: usize, i: Island) -> bool {
-        !self.st.cfg.bar.locked && self.screens[n].side == Side::Here && self.is_island(n, Slot::Bar(i)) && (self.soft || self.panel().is_none_or(in_the_middle))
+        !self.st.cfg.bar.locked && self.screens[n].side == Side::Here && self.is_island(n, Slot::Bar(i)) && (self.soft || self.panel().is_none_or(|p| in_the_middle(&self.st, p)))
     }
     /// Take an island that was pressed at `px`; it stays under the pointer the way it was taken.
     fn take_island(&mut self, n: usize, i: Island, px: f32, x: f32) {
@@ -1218,9 +1246,10 @@ impl App {
     /// Where a slider stands, if the wheel may turn it.
     fn stands(&self, s: &Slide) -> Option<f32> {
         match s {
-            Slide::Volume => Some(self.st.sound.volume),
+            Slide::Volume(_) => Some(self.st.sound.volume),
+            Slide::Mic(_) => self.st.sound.mic.level.map(|l| l.0),
             Slide::Brightness(m) => self.st.screens.iter().find(|x| x.monitor == *m).map(|x| x.level),
-            Slide::App(exe) => self.st.sound.sessions.iter().find(|x| x.exe == *exe).map(|x| x.volume),
+            Slide::App(exe) => self.st.sound.sessions.iter().find(|x| x.target == *exe).map(|x| x.volume),
             _ => None,
         }
     }
@@ -1840,7 +1869,7 @@ impl App {
             Key::VolumeUp => self.volume(2),
             Key::VolumeDown => self.volume(-2),
             Key::Mute => {
-                let _ = self.to.audio.send(audio::Cmd::ToggleMute);
+                let _ = self.to.audio.send(audio::Cmd::Mute(self.st.sound.device.clone(), !self.st.sound.muted));
                 self.st.sound.muted ^= true;
                 self.volume_shown();
             }

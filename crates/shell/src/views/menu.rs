@@ -178,6 +178,7 @@ fn items(st: &State, ctx: Ctx, m: &Menu) -> Vec<Option<Item>> {
             v.extend([
                 i(g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General))),
                 i(g::ISLANDS, tr("What is on the bar"), Act::Open(What::Settings(Page::Islands))),
+                i(g::SPEAKER, tr("Volume mixer"), Act::Open(What::Quick(Quick::Sound))),
                 None,
                 i(g::SPEED, tr("Task Manager"), Act::Url(smooth_platform::util::system("taskmgr.exe"))),
                 i(g::RESTART, tr("Restart Explorer"), Act::RestartExplorer),
@@ -505,5 +506,15 @@ mod tests {
         assert_eq!(list(""), (vec!["Like Windows".into()], vec!["Arial".into(), "Consolas".into(), "Georgia".into()]));
         assert_eq!(list("georgia"), (vec!["georgia".into()], vec!["georgia".into(), "Arial".into(), "Consolas".into()]));
         assert_eq!(list("Gone").1.len(), 4, "one that is not there any more can be seen and left");
+    }
+
+    #[test]
+    fn bar_menu_opens_the_integrated_mixer() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let st = State::new(Default::default(), look);
+        let menu = items(&st, crate::ui::tests::screen(1080.0), &Menu::Bar);
+        let shortcuts: Vec<_> = menu.iter().flatten().filter(|i| matches!(i.act, Act::Open(What::Quick(Quick::Sound)))).collect();
+        assert_eq!(shortcuts.len(), 1);
+        assert_eq!(shortcuts[0].label, super::super::title(&st, &What::Quick(Quick::Sound)));
     }
 }

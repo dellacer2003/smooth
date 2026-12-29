@@ -198,7 +198,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "home" | "player" => {
             st.apps.iter_mut().find(|a| a.id == "MSEdge")?.target = r"C:\Apps\msedge.exe".into();
-            st.sound.sessions.push(os::audio::Session { exe: r"C:\Apps\msedge.exe".into(), volume: 0.65, muted: false, playing: true });
+            st.sound.sessions.push(os::audio::Session { exe: r"C:\Apps\msedge.exe".into(), volume: 0.65, muted: false, playing: true, ..Default::default() });
             if name == "player" {
                 What::Player
             } else {
@@ -431,7 +431,23 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.net.vpns.clear();
             What::Quick(Quick::Vpn)
         }
-        "sound" => What::Quick(Quick::Sound),
+        "sound" => {
+            st.mixer_expanded.insert("msedge.exe".into());
+            What::Quick(Quick::Sound)
+        }
+        "sound-tabs" => {
+            st.browsers.insert(1, crate::browser::demo());
+            st.sound.sessions.truncate(1);
+            st.sound.mic.sessions.clear();
+            st.mixer_expanded.insert("msedge.exe".into());
+            What::Quick(Quick::Sound)
+        }
+        "sound-routing" => {
+            let app = st.sound.sessions[0].exe.clone();
+            st.mixer_expanded.insert(app.clone());
+            st.picker = Some(views::mixer::Picker::App(os::audio::Flow::Output, app));
+            What::Quick(Quick::Sound)
+        }
         "player-lyrics" => {
             sing(st);
             st.tab = Tab::Lyrics;
@@ -1049,16 +1065,33 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         sources: 3,
     });
     let dev = |id: &str, name: &str, h| os::audio::Device { id: id.into(), name: name.into(), headphones: h };
-    let ses = |exe: &str, volume, muted| os::audio::Session { exe: exe.into(), volume, muted, playing: true };
+    let ses = |exe: &str, volume, muted| os::audio::Session {
+        exe: exe.into(),
+        volume,
+        muted,
+        playing: true,
+        target: os::audio::Target { endpoint: if muted { "b" } else { "a" }.into(), ..Default::default() },
+        ..Default::default()
+    };
     st.sound = os::audio::Sound {
         volume: 0.62,
         muted: false,
         quiet: Some(false),
         device: "a".into(),
         devices: vec![dev("a", "Headphones", true), dev("b", "Desk speakers", false)],
-        sessions: vec![ses(r"C:\Windows\explorer.exe", 0.8, false), ses(r"C:\Windows\notepad.exe", 0.4, true), ses("", 0.5, false)],
+        mic: os::audio::Microphone { device: "mic".into(), devices: vec![dev("mic", "USB Microphone", false)], level: Some((0.67, false)), sessions: Vec::new() },
+        failure: None,
+        sessions: vec![ses("msedge.exe", 0.8, false), ses("Microsoft.Media.Player.exe", 0.4, false), ses("", 0.5, false)],
         stepped: None,
     };
+    for session in st.sound.sessions.iter_mut().chain(&mut st.sound.mic.sessions) {
+        if !session.exe.is_empty() {
+            let edge = session.exe == "msedge.exe";
+            let preference = |id: &str| smooth_core::audio::Preference { device: if edge { id.into() } else { String::new() }, ..Default::default() };
+            session.output = Some(preference("a"));
+            session.input = Some(preference("mic"));
+        }
+    }
     let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
     let bt = |n: u128, name: &str, kind, connected, battery| os::net::Bluetooth { name: name.into(), connected, battery, kind, container: n, audio: n < 4 };
     let vpn = |name: &str, connected| os::vpn::Vpn { name: name.into(), connected };

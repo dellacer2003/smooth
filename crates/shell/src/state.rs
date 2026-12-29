@@ -189,9 +189,11 @@ pub enum Field {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Slide {
-    Volume,
+    Volume(String),
     Brightness(isize),
-    App(String),
+    App(os::audio::Target),
+    Mic(String),
+    TabGain(crate::browser::Key),
     Seek,
     Tint,
     Shadows,
@@ -359,10 +361,12 @@ pub enum Act {
     /// Asks whether to forget this network, or stops asking.
     AskForget(Option<String>),
     Forget(String),
-    Output(String),
+    Audio(os::audio::Cmd),
+    ExpandMixerApp(String),
+    ExpandAudio(crate::views::mixer::Picker),
+    Browser(crate::browser::Key, serde_json::Value),
     Mixer,
-    Mute,
-    MuteApp(String, bool),
+
     /// Mute all microphones, or none.
     Quiet(bool),
     /// Type with this layout.
@@ -662,6 +666,10 @@ pub struct State {
     pub levels: [f32; os::audio::BANDS],
     pub sound: os::audio::Sound,
     pub mixer: bool,
+    pub mixer_only: bool,
+    pub mixer_expanded: HashSet<String>,
+    pub picker: Option<crate::views::mixer::Picker>,
+    pub browsers: BTreeMap<u64, crate::browser::Connection>,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
     /// Not 0 while Windows saves energy, see `Ev::Saver`.
@@ -884,6 +892,10 @@ impl State {
             levels: Default::default(),
             sound: Default::default(),
             mixer: false,
+            mixer_only: false,
+            mixer_expanded: HashSet::new(),
+            picker: None,
+            browsers: Default::default(),
             net: Default::default(),
             battery: None,
             saver: 0,

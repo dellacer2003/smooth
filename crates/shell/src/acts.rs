@@ -593,30 +593,40 @@ impl App {
                 self.dirty |= topic::VIEW;
                 let _ = self.to.net.send(net::Cmd::Forget(ssid));
             }
-            Act::Output(id) => {
-                self.st.sound.device.clone_from(&id);
-                let _ = self.to.audio.send(audio::Cmd::Device(id));
+            Act::Audio(cmd) => {
+                self.st.picker = None;
+                let _ = self.to.audio.send(cmd);
+                self.dirty |= topic::SOUND;
+            }
+            Act::ExpandMixerApp(exe) => {
+                self.st.picker = if self.st.mixer_expanded.remove(&exe) {
+                    None
+                } else {
+                    self.st.mixer_expanded.insert(exe.clone());
+                    self.reveal = true;
+                    Some(crate::views::mixer::Picker::Expanded(exe))
+                };
+                self.unsaved.mixer = true;
+                self.after(Tick::Save, 400);
+                self.dirty |= topic::SOUND;
+            }
+            Act::ExpandAudio(picker) => {
+                self.st.picker = if self.st.picker.as_ref() == Some(&picker) { None } else { Some(picker) };
+                self.reveal = self.st.picker.is_some();
+                self.dirty |= topic::SOUND;
+            }
+            Act::Browser(key, action) => {
+                self.st.picker = None;
+                crate::browser::send(&self.st, &key, action);
                 self.dirty |= topic::SOUND;
             }
             Act::Mixer => {
                 self.st.mixer ^= true;
                 self.dirty |= topic::SOUND;
             }
-            Act::Mute => {
-                self.st.sound.muted ^= true;
-                let _ = self.to.audio.send(audio::Cmd::ToggleMute);
-                self.dirty |= topic::SOUND;
-            }
             // Shown only once it is true: somebody relies on not being heard.
             Act::Quiet(on) => {
                 let _ = self.to.audio.send(audio::Cmd::MuteMicrophones(on));
-            }
-            Act::MuteApp(exe, on) => {
-                for s in self.st.sound.sessions.iter_mut().filter(|s| s.exe == exe) {
-                    s.muted = on;
-                }
-                let _ = self.to.audio.send(audio::Cmd::SessionMute(exe, on));
-                self.dirty |= topic::SOUND;
             }
             Act::Mode(m) => {
                 self.st.mode = Some(m);

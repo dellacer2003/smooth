@@ -54,6 +54,7 @@ pub enum Msg {
     Sound(os::audio::Sound),
     /// A key has changed the brightness, or could do no more.
     Brightness(u8),
+    Browser(u64, Option<crate::browser::Connection>),
     Net(os::net::Net),
     /// A Bluetooth device has connected or left.
     Device,

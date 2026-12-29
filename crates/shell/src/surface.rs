@@ -1074,7 +1074,17 @@ impl Page {
 
     /// Bring what is selected in the scrolled part into view.
     pub fn reveal(&mut self, cx: &Cx, w: &What) -> Result<()> {
-        match self.body.as_mut().and_then(|b| Some((b.out.ring?.0, b))) {
+        match self.body.as_mut().and_then(|b| {
+            let target = b
+                .out
+                .reveal_area
+                .map(|mut r| {
+                    r.h = r.h.min((b.area.h - 48.).max(1.));
+                    r
+                })
+                .or_else(|| b.out.ring.map(|(r, _)| r))?;
+            Some((target, b))
+        }) {
             Some((r, b)) => b.show(cx, w, r),
             None => Ok(()),
         }

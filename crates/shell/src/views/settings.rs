@@ -1176,7 +1176,7 @@ fn keys(l: &mut List) {
         ("Win + N", tr("Notifications")),
         ("Win + B", tr("Apps in the background")),
         ("Win + V", tr("What you copied")),
-        ("Win + Ctrl + V", tr("Sound")),
+        ("Win + Ctrl + V", tr("Volume mixer")),
         ("Alt + Tab", tr("Switch windows")),
         ("Ctrl + ↵", tr("Open a result as administrator")),
         ("Esc", tr("Close")),
