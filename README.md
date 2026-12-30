@@ -129,7 +129,7 @@ whether each shows all open apps or only those with a window on that screen. Wit
 or *Islands* page to choose whether it has a bar, when it hides and which islands appear.
 
 In *Settings → Bar*, choose a monitor and set *Place on the screen* to **Bottom**, **Top**, **Left** or **Right**.
-For example, keep the main bar at the bottom and put the second one on the left. **Default** follows the position under *All screens*.
+For example, keep the main bar at the bottom and put the second one on the left. **Automatic** follows the position under *All screens*.
 With just one monitor connected, Smooth uses the shared position and remembers individual choices for when the other screens return.
 
 Turn on *Settings → Islands → Show desktop* for a button in the corner that works like <kbd>Win</kbd>+<kbd>D</kbd>.

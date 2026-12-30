@@ -657,7 +657,7 @@ fn hiding_note(l: &mut List, now: Hide) {
 fn screen_position(l: &mut List, key: &str) {
     let bar = &l.ui.st.cfg.bar;
     let current = bar.screens.get(key).and_then(|s| s.edge);
-    let choices = [(tr("Default"), None), (tr("Bottom"), Some(Edge::Bottom)), (tr("Top"), Some(Edge::Top)), (tr("Left"), Some(Edge::Left)), (tr("Right"), Some(Edge::Right))];
+    let choices = [(tr("Automatic"), None), (tr("Bottom"), Some(Edge::Bottom)), (tr("Top"), Some(Edge::Top)), (tr("Left"), Some(Edge::Left)), (tr("Right"), Some(Edge::Right))];
     let default = choices.iter().find(|(_, edge)| *edge == Some(bar.edge)).unwrap().0;
     let items = choices.map(|(name, edge)| {
         let key = key.to_owned();
@@ -1453,7 +1453,7 @@ mod tests {
         st.displays = [("desk", 0), ("tv", 1)].map(|(key, monitor)| Display { key: key.into(), monitor, name: key.into() }).to_vec();
         st.only = Some("tv".into());
         st.cfg.bar.edge = Edge::Bottom;
-        for (current, next) in [(tr("Default"), tr("Right")), (tr("Right"), tr("Default"))] {
+        for (current, next) in [(tr("Automatic"), tr("Right")), (tr("Right"), tr("Automatic"))] {
             let out = easel.draw(&st, screen(1080.), (640., 650.), |ui| body(ui, Page::Bar));
             let options: Vec<_> = out.spots.iter().filter(|s| s.detail == tr("Place on the screen")).collect();
             assert_eq!(options.len(), 5);
