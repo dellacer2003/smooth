@@ -2128,6 +2128,7 @@ impl App {
         c.bar.bars(&self.st.displays.iter().map(|d| d.key.as_str()).collect::<Vec<_>>())
     }
     fn build(&mut self) -> Result<()> {
+        self.st.settings_canvas = None;
         self.screens.clear();
         // A game that changes the resolution brings us here while it has the screen.
         let full = wins::fullscreen(wins::foreground());
@@ -2794,6 +2795,9 @@ impl App {
             let button = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(w) if w == target));
             Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
         });
+        if !matches!(what, What::Settings(_)) || !matches!(self.shown.panel.as_ref(), Some(p) if p.monitor == monitor && matches!(p.what, What::Settings(_))) {
+            self.st.settings_canvas = None;
+        }
         let fresh = self.panel() != Some(&what);
         let was = std::mem::take(&mut self.soft);
         self.shown.panel = Some(Panel { what: what.clone(), monitor, from: from.unwrap_or(rect(0.0, 0.0, 0.0, 0.0)) });
@@ -2949,6 +2953,7 @@ impl App {
         self.close_menu();
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
+        self.st.settings_canvas = None;
         if self.run.mixer_only {
             self.quit = true;
         }

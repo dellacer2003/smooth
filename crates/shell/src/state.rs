@@ -801,6 +801,8 @@ pub struct State {
     pub installed: bool,
     /// How far the settings were moved from the middle of the screen.
     pub settings_at: (f32, f32),
+    /// Desktop bounds in physical pixels relative to the Settings owner while spanning displays.
+    pub settings_canvas: Option<smooth_core::Rect>,
 }
 
 /// A screen, as the settings list it.
@@ -984,6 +986,7 @@ impl State {
             autostart: false,
             installed: false,
             settings_at: (0.0, 0.0),
+            settings_canvas: None,
         }
     }
     /// Whether things move, or are where they belong at once.

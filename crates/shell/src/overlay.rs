@@ -106,6 +106,7 @@ pub fn arrange(st: &State, sh: &Shared, ctx: &mut Ctx, open: Option<&Panel>, gro
 pub fn place_of(st: &State, sh: &Shared, ctx: Ctx, p: &Panel, apps: Option<Rect>) -> Rect {
     let s = views::size(st, sh, ctx, &p.what);
     match &p.what {
+        What::Settings(_) if st.settings_canvas.is_some() => layout::middle(ctx, s).offset(st.settings_at.0, st.settings_at.1),
         What::Settings(_) => layout::aside(ctx, s, st.settings_at).0,
         What::Switcher if st.cfg.switcher.place == SwitcherAt::Bar => {
             let (edge, screen) = (st.edge_on(ctx.monitor), (ctx.w, ctx.h));
@@ -235,6 +236,8 @@ pub struct Overlay {
     pub input_bounds: (i32, i32, i32, i32),
     gfx: Rc<Gfx>,
     _target: DesktopWindowTarget,
+    desk: ContainerVisual,
+    canvas: Option<Rect>,
     /// A point of glass above the bar, see `feel`.
     feeler: SpriteVisual,
     /// One piece of glass from side to side, under the islands.
@@ -317,9 +320,14 @@ impl Overlay {
         let touch = Touch::new(gfx, edge.turn((620.0 * scale, 150.0 * scale)), Self::glow(st))?;
         let feeler = c.CreateSpriteVisual()?;
         feeler.SetSize(Vector2 { X: 1.0, Y: 1.0 })?;
-        desk.Children()?.InsertAtTop(&feeler)?;
-        desk.Children()?.InsertAtTop(&touch.visual)?;
-        desk.Children()?.InsertAtTop(&bars)?;
+        // Only panels can straddle displays. Keep hidden islands and edge effects on their own screen.
+        let local = c.CreateContainerVisual()?;
+        local.SetSize(Vector2 { X: m.w as f32, Y: m.h as f32 })?;
+        local.SetClip(&c.CreateInsetClip()?)?;
+        local.Children()?.InsertAtTop(&feeler)?;
+        local.Children()?.InsertAtTop(&touch.visual)?;
+        local.Children()?.InsertAtTop(&bars)?;
+        desk.Children()?.InsertAtTop(&local)?;
         desk.Children()?.InsertAtTop(&panels)?;
         let o = Overlay {
             ctx: Ctx { apps: 0, monitor: m.id, w: m.w as f32 / scale, h: m.h as f32 / scale },
@@ -333,6 +341,8 @@ impl Overlay {
             input_bounds: (0, 0, 1, 1),
             gfx: gfx.clone(),
             _target: target,
+            desk,
+            canvas: None,
             feeler,
             band: None,
             line: None,
@@ -594,6 +604,7 @@ impl Overlay {
         let sh = self.gfx.shared.clone();
         let mine = |p: &Option<Panel>| p.clone().filter(|p| p.monitor == self.m.id);
         let (panel, menu, tip) = (mine(&shown.panel), mine(&shown.menu), mine(&shown.picker).or_else(|| mine(&shown.tip)));
+        self.settings_canvas(st.settings_canvas.filter(|_| panel.as_ref().is_some_and(|p| matches!(p.what, What::Settings(_)))))?;
         let card = self.card(st).map(|c| Panel { what: What::Note, monitor: self.m.id, from: layout::corner(st, self.ctx, c, views::size(st, &sh, self.ctx, &What::Note)) });
         // On a screen where its island is left out, a panel floats.
         let owner = |w: &What| grows_from(st, self.m.id, w).filter(|o| st.islands_on(self.m.id).any(|i| i == *o));
@@ -862,10 +873,31 @@ impl Overlay {
         failed
     }
 
+    /// One composition target for the whole drag. A fixed canvas avoids resizing
+    /// the window or rebuilding the page on each pointer movement.
+    fn settings_canvas(&mut self, canvas: Option<Rect>) -> Result<()> {
+        if self.canvas == canvas {
+            return Ok(());
+        }
+        if let Some(r) = canvas {
+            self.desk.SetRelativeOffsetAdjustment(Vector3::default())?;
+            self.desk.SetOffset(Vector3 { X: -r.x, Y: -r.y, Z: 0.0 })?;
+            win::place(self.show, self.m.x + r.x as i32, self.m.y + r.y as i32, r.w as i32, r.h as i32);
+            self.raise();
+        } else {
+            pin(&self.desk, self.edge, &self.m)?;
+            let r = strip_rect(&self.m, self.edge, self.reach);
+            win::place(self.show, r.left, r.top, r.right - r.left, r.bottom - r.top);
+        }
+        self.canvas = canvas;
+        Ok(())
+    }
+
     /// Take the settings along with the pointer, without a spring. Returns how far from the middle they are now.
     pub fn move_settings(&mut self, st: &State, motion: Motion, by: (f32, f32)) -> (f32, f32) {
+        let _ = self.settings_canvas(st.settings_canvas);
         let Some(s) = self.sheet.as_mut().filter(|s| matches!(s.what, What::Settings(_))) else { return by };
-        let (r, by) = layout::aside(self.ctx, (s.rect.w, s.rect.h), by);
+        let (r, by) = layout::settings_position(self.ctx, (s.rect.w, s.rect.h), by, self.canvas, self.scale);
         if r != s.rect {
             let what = s.what.clone();
             let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
@@ -1051,7 +1083,15 @@ impl Overlay {
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(st, &s.what, (s.rect.w, s.rect.h)) * k) as i32));
         }
         if v != self.region {
-            let bounds = smooth_core::layout::input_bounds(&v, self.m.w, self.m.h);
+            let bounds = if let Some(area) = self.canvas {
+                // Preserve the original, potentially negative, coordinates for hit testing.
+                let (dx, dy) = (area.x as i32, area.y as i32);
+                let shifted = v.iter().map(|&(l, t, r, b, q)| (l - dx, t - dy, r - dx, b - dy, q)).collect::<Vec<_>>();
+                let (x, y, w, h) = smooth_core::layout::input_bounds(&shifted, area.w as i32, area.h as i32);
+                (x + dx, y + dy, w, h)
+            } else {
+                smooth_core::layout::input_bounds(&v, self.m.w, self.m.h)
+            };
             if bounds != self.input_bounds {
                 win::place(self.input, self.m.x + bounds.0, self.m.y + bounds.1, bounds.2, bounds.3);
                 self.input_bounds = bounds;
@@ -1420,7 +1460,7 @@ impl Overlay {
     }
 
     fn span(&mut self, deep: i32) {
-        if deep != self.reach {
+        if self.canvas.is_none() && deep != self.reach {
             self.reach = deep;
             let r = strip_rect(&self.m, self.edge, deep);
             win::place(self.show, r.left, r.top, r.right - r.left, r.bottom - r.top);

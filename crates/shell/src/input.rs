@@ -297,25 +297,58 @@ impl App {
         }
     }
 
-    /// Mouse capture stays with the original input window until release, even after
-    /// the sheet has moved. Always locate the destination in desktop pixels.
+    /// Keep one surface and one pixel scale until the button is released. Windows
+    /// clips that surface to each display, including when the title bar crosses first.
     fn drag_settings(&mut self, (sx, sy): (i32, i32), grip: (f32, f32)) {
-        let Some(panel) = self.shown.panel.as_mut().filter(|p| matches!(p.what, What::Settings(_))) else { return };
-        let current = panel.monitor;
-        let under = util::monitor_at(sx, sy);
-        let Some(n) = self.screens.iter().position(|s| s.m.id == under && !self.covered.contains(&under)).or_else(|| self.screens.iter().position(|s| s.m.id == current)) else { return };
-        let s = &self.screens[n];
-        let size = crate::views::size(&self.st, &self.gfx.shared, s.ctx, &panel.what);
-        let by = crate::layout::settings_offset(s.ctx, size, s.desktop_point(sx, sy), grip);
-        if current != s.m.id {
-            let scroll = self.screens.iter().find(|old| old.m.id == current).and_then(|old| old.surface(Slot::Sheet)).map_or(0.0, |sheet| sheet.page.scroll_position());
-            self.shown.settings_scroll.get_or_insert(scroll);
-            self.st.monitor = s.m.id;
-            panel.monitor = s.m.id;
-            self.hover = None;
-            self.dirty |= topic::VIEW;
+        let Some(panel) = self.shown.panel.as_ref().filter(|p| matches!(p.what, What::Settings(_))) else { return };
+        let Some(n) = self.screens.iter().position(|s| s.m.id == panel.monitor) else { return };
+        let owner = &self.screens[n];
+        let Some(sheet) = owner.surface(Slot::Sheet) else { return };
+        let size = (sheet.rect.w, sheet.rect.h);
+        let by = crate::layout::settings_offset(owner.ctx, size, owner.desktop_point(sx, sy), grip);
+        if self.st.settings_canvas.is_none() {
+            let m = &owner.m;
+            let mut bounds = (0, 0, m.w, m.h);
+            for s in self.screens.iter().filter(|s| !self.covered.contains(&s.m.id)) {
+                let (x, y) = (s.m.x - m.x, s.m.y - m.y);
+                bounds = (bounds.0.min(x), bounds.1.min(y), bounds.2.max(x + s.m.w), bounds.3.max(y + s.m.h));
+            }
+            let (l, t, r, b) = bounds;
+            if bounds != (0, 0, m.w, m.h) {
+                self.st.settings_canvas = Some(rect(l as f32, t as f32, (r - l) as f32, (b - t) as f32));
+            }
         }
-        self.st.settings_at = if self.shown.settings_scroll.is_some() { crate::layout::aside(s.ctx, size, by).1 } else { self.screens[n].move_settings(&self.st, self.motion, by) };
+        self.st.settings_at = self.screens[n].move_settings(&self.st, self.motion, by);
+    }
+
+    fn drop_settings(&mut self, grip: (f32, f32)) {
+        if self.st.settings_canvas.is_none() {
+            return;
+        }
+        let Some(panel) = self.shown.panel.as_mut().filter(|p| matches!(p.what, What::Settings(_))) else { return };
+        let Some(owner) = self.screens.iter().find(|s| s.m.id == panel.monitor) else { return };
+        let Some(sheet) = owner.surface(Slot::Sheet) else { return };
+        let r = crate::surface::px(sheet.rect, owner.scale).offset(owner.m.x as f32, owner.m.y as f32);
+        let screens = self.screens.iter().filter(|s| !self.covered.contains(&s.m.id)).map(|s| {
+            let m = &s.m;
+            (m.id, rect(m.x as f32, m.y as f32, m.w as f32, m.h as f32))
+        });
+        let Some(target) = crate::layout::settings_drop(r, screens) else { return };
+        let Some(s) = self.screens.iter().find(|s| s.m.id == target) else { return };
+        self.st.settings_canvas = None;
+        if target == panel.monitor {
+            self.st.settings_at = crate::layout::aside(s.ctx, (sheet.rect.w, sheet.rect.h), self.st.settings_at).1;
+        } else {
+            let size = crate::views::size(&self.st, &self.gfx.shared, s.ctx, &panel.what);
+            let at = s.desktop_point(self.last.0, self.last.1);
+            let by = crate::layout::settings_offset(s.ctx, size, at, grip);
+            self.st.settings_at = crate::layout::aside(s.ctx, size, by).1;
+            self.shown.settings_scroll = Some(sheet.page.scroll_position());
+            self.st.monitor = target;
+            panel.monitor = target;
+            self.hover = None;
+        }
+        self.dirty |= topic::VIEW;
     }
 
     /// The tray icon on the pointer follows it, and the others make room where it would go.
@@ -883,7 +916,8 @@ impl App {
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
             }
-            Grab::Sheet(_) => {
+            Grab::Sheet(grip) => {
+                self.drop_settings(grip);
                 if let Some(target) = self.shown.panel.as_ref().and_then(|p| self.screen(p.monitor)).filter(|s| s.input != h) {
                     let input = target.input;
                     target.raise();
@@ -935,7 +969,8 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Grab::Tray => self.drop_tray(true),
-            Grab::Text(..) | Grab::Sheet(..) | Grab::Scroll(..) | Grab::Rim(..) | Grab::Beside => {}
+            Grab::Sheet(grip) => self.drop_settings(grip),
+            Grab::Text(..) | Grab::Scroll(..) | Grab::Rim(..) | Grab::Beside => {}
         }
     }
 

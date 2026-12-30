@@ -249,6 +249,38 @@ pub fn settings_offset(ctx: Ctx, size: (f32, f32), cursor: (f32, f32), grip: (f3
     (cursor.0 - grip.0 * size.0 - home.x, cursor.1 - grip.1 * size.1 - home.y)
 }
 
+/// Only the outer desktop edges stop a drag. Round in physical pixels, even at fractional DPI.
+pub fn settings_position(ctx: Ctx, size: (f32, f32), by: (f32, f32), canvas: Option<Rect>, scale: f32) -> (Rect, (f32, f32)) {
+    let Some(area) = canvas else { return aside(ctx, size, by) };
+    let m = middle(ctx, size);
+    let place = |x: f32, start: f32, end: f32, length: f32| {
+        let lo = start + MARGIN * scale;
+        let hi = end - (length + MARGIN) * scale;
+        (x * scale).clamp(lo, hi.max(lo)).round() / scale
+    };
+    let x = place(m.x + by.0, area.x, area.right(), size.0);
+    let y = place(m.y + by.1, area.y, area.bottom(), size.1);
+    (rect(x, y, size.0, size.1), (x - m.x, y - m.y))
+}
+
+/// Keep the shared canvas if a drop straddles a seam. If part of the
+/// sheet is in a gap in the desktop, return it to the largest visible portion.
+pub fn settings_drop(sheet: Rect, screens: impl Iterator<Item = (isize, Rect)>) -> Option<isize> {
+    let mut best = None;
+    let (mut most, mut total) = (0.0, 0.0);
+    for (id, s) in screens {
+        let width = (sheet.right().min(s.right()) - sheet.x.max(s.x)).max(0.0);
+        let height = (sheet.bottom().min(s.bottom()) - sheet.y.max(s.y)).max(0.0);
+        let area = width * height;
+        total += area;
+        if area > most {
+            most = area;
+            best = Some(id);
+        }
+    }
+    best.filter(|_| most == total || total < sheet.w * sheet.h)
+}
+
 /// The same, moved away from the middle, but never off the screen. Also returns how far that was possible.
 pub fn aside(ctx: Ctx, s: (f32, f32), by: (f32, f32)) -> (Rect, (f32, f32)) {
     let m = middle(ctx, s);
@@ -637,6 +669,36 @@ mod tests {
                 assert!(on_screen(ctx, r));
             }
         }
+    }
+    #[test]
+    fn settings_cross_the_seam_a_pixel_at_a_time() {
+        let (ctx, _) = screen(1536., 864.);
+        let area = Some(rect(0., -1080., 1920., 2160.));
+        let size = (880., 620.);
+        let screens = [(1, rect(0., -1080., 1920., 1080.)), (2, rect(0., 0., 1920., 1080.))];
+        for y in -800..=100 {
+            let cursor = (768., y as f32 / 1.25 + 31.);
+            let by = settings_offset(ctx, size, cursor, (0.5, 0.05));
+            let (r, _) = settings_position(ctx, size, by, area, 1.25);
+            let pixels = crate::surface::px(r, 1.25);
+            assert_eq!(pixels, rect(410., y as f32, 1100., 775.));
+            assert_eq!(
+                settings_drop(pixels, screens.into_iter()),
+                if y <= -775 {
+                    Some(1)
+                } else if y >= 0 {
+                    Some(2)
+                } else {
+                    None
+                }
+            );
+        }
+    }
+    #[test]
+    fn settings_can_rest_across_a_vertical_seam_but_not_in_a_desktop_gap() {
+        let screens = [(1, rect(-1080., -420., 1080., 1920.)), (2, rect(0., 0., 1920., 1080.))];
+        assert_eq!(settings_drop(rect(-470., 20., 880., 620.), screens.into_iter()), None);
+        assert_eq!(settings_drop(rect(-470., -80., 880., 620.), screens.into_iter()), Some(1));
     }
     #[test]
     fn moved_settings_stay_on_the_screen() {
