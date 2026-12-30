@@ -67,8 +67,8 @@ pub enum Grab {
     Window,
     /// Pressed beside the switcher, which is gone. Whoever lies there is not to get the release alone.
     Beside,
-    /// The settings, taken where there is nothing to click: where the pointer was, and how far from the middle they were.
-    Sheet((f32, f32), (f32, f32)),
+    /// The point held inside Settings as fractions of its width and height.
+    Sheet((f32, f32)),
 }
 
 /// Where something from another program can go when it rests on something of the bar.
@@ -191,7 +191,9 @@ impl App {
         if matches!(self.grab, Grab::Window) {
             return self.haul();
         }
-        self.at_the_edge(n);
+        if !matches!(self.grab, Grab::Sheet(_)) {
+            self.at_the_edge(n);
+        }
         let (x, y) = self.screens[n].desktop_point(sx, sy);
         let along = |p: (f32, f32)| self.screens[n].edge.turn(p).0;
         let at = along((x, y));
@@ -291,11 +293,29 @@ impl App {
             Grab::Island(i, grip) => self.drag_island(n, *i, at - grip),
             Grab::Window | Grab::Beside => {}
             Grab::Tray => self.drag_tray(),
-            Grab::Sheet(from, was) => {
-                let by = (was.0 + x - from.0, was.1 + y - from.1);
-                self.st.settings_at = self.screens[n].move_settings(&self.st, self.motion, by);
-            }
+            Grab::Sheet(grip) => self.drag_settings(pos, *grip),
         }
+    }
+
+    /// Mouse capture stays with the original input window until release, even after
+    /// the sheet has moved. Always locate the destination in desktop pixels.
+    fn drag_settings(&mut self, (sx, sy): (i32, i32), grip: (f32, f32)) {
+        let Some(panel) = self.shown.panel.as_mut().filter(|p| matches!(p.what, What::Settings(_))) else { return };
+        let current = panel.monitor;
+        let under = util::monitor_at(sx, sy);
+        let Some(n) = self.screens.iter().position(|s| s.m.id == under && !self.covered.contains(&under)).or_else(|| self.screens.iter().position(|s| s.m.id == current)) else { return };
+        let s = &self.screens[n];
+        let size = crate::views::size(&self.st, &self.gfx.shared, s.ctx, &panel.what);
+        let by = crate::layout::settings_offset(s.ctx, size, s.desktop_point(sx, sy), grip);
+        if current != s.m.id {
+            let scroll = self.screens.iter().find(|old| old.m.id == current).and_then(|old| old.surface(Slot::Sheet)).map_or(0.0, |sheet| sheet.page.scroll_position());
+            self.shown.settings_scroll.get_or_insert(scroll);
+            self.st.monitor = s.m.id;
+            panel.monitor = s.m.id;
+            self.hover = None;
+            self.dirty |= topic::VIEW;
+        }
+        self.st.settings_at = if self.shown.settings_scroll.is_some() { crate::layout::aside(s.ctx, size, by).1 } else { self.screens[n].move_settings(&self.st, self.motion, by) };
     }
 
     /// The tray icon on the pointer follows it, and the others make room where it would go.
@@ -695,14 +715,15 @@ impl App {
             return self.scroll_to(n, slot, y - d);
         }
         let Some((spot, r)) = place.and_then(|p| self.screens[n].spot(slot, p)).map(|(s, r)| (s.clone(), r)) else {
-            if slot == Slot::Sheet && button == Button::Left && matches!(self.screens[n].surface(Slot::Sheet).map(|s| &s.what), Some(What::Settings(_))) {
+            let settings = self.screens[n].surface(slot).filter(|s| slot == Slot::Sheet && button == Button::Left && matches!(s.what, What::Settings(_)));
+            if let Some(r) = settings.map(|s| s.rect) {
                 self.resume_tray_input(h);
                 self.set_field(None);
                 if wins::foreground() != h {
                     self.keep_open(h);
                 }
                 win::capture(Some(h));
-                self.grab = Grab::Sheet((x, y), self.st.settings_at);
+                self.grab = Grab::Sheet(((x - r.x) / r.w, (y - r.y) / r.h));
                 return;
             }
             // On an empty part of the bar the right button still means the bar's menu.
@@ -788,7 +809,7 @@ impl App {
     fn release(&mut self, h: isize, button: Button, sx: i32, sy: i32) {
         let Some(n) = self.index(h) else { return };
         // A fast drag can arrive as a press and a release without an intervening move.
-        if matches!(self.grab, Grab::Window | Grab::Tray | Grab::Start { .. } | Grab::Press { pin: Some(_), button: Button::Left, .. }) {
+        if matches!(self.grab, Grab::Window | Grab::Tray | Grab::Sheet(_) | Grab::Start { .. } | Grab::Press { pin: Some(_), button: Button::Left, .. }) {
             self.moved(h, sx, sy);
         }
         let (x, y) = self.screens[n].desktop_point(sx, sy);
@@ -861,6 +882,16 @@ impl App {
             Grab::Island(..) => {
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
+            }
+            Grab::Sheet(_) => {
+                if let Some(target) = self.shown.panel.as_ref().and_then(|p| self.screen(p.monitor)).filter(|s| s.input != h) {
+                    let input = target.input;
+                    target.raise();
+                    if wins::foreground() == h && !self.run.hands_off {
+                        win::focus(input);
+                    }
+                    return;
+                }
             }
             Grab::Window => self.drop_window(),
             Grab::Tray => self.drop_tray(false),

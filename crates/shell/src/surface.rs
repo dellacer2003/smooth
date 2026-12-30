@@ -1089,6 +1089,15 @@ impl Page {
             None => Ok(()),
         }
     }
+    pub fn scroll_position(&self) -> f32 {
+        self.body.as_ref().map_or(0.0, |b| b.scroll)
+    }
+    pub fn restore_scroll(&mut self, cx: &Cx, w: &What, y: f32) -> Result<()> {
+        if let Some(body) = &mut self.body {
+            body.go(cx, w, y, None)?;
+        }
+        Ok(())
+    }
     /// Scroll to a height in the list. Returns the first app from there on.
     pub fn jump(&mut self, cx: &Cx, w: &What, y: f32) -> Result<Option<Place>> {
         let Some(b) = &mut self.body else { return Ok(None) };

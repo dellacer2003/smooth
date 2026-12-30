@@ -242,6 +242,13 @@ pub fn corner(st: &State, ctx: Ctx, c: Corner, s: (f32, f32)) -> Rect {
 pub fn middle(ctx: Ctx, s: (f32, f32)) -> Rect {
     rect(((ctx.w - s.0) / 2.0).round(), ((ctx.h - s.1) / 2.0 - 12.0).max(MARGIN).round(), s.0, s.1)
 }
+/// Keep the same spot under the pointer even if Settings shrinks on a smaller display.
+/// The cursor and panel size are in the destination display's logical units.
+pub fn settings_offset(ctx: Ctx, size: (f32, f32), cursor: (f32, f32), grip: (f32, f32)) -> (f32, f32) {
+    let home = middle(ctx, size);
+    (cursor.0 - grip.0 * size.0 - home.x, cursor.1 - grip.1 * size.1 - home.y)
+}
+
 /// The same, moved away from the middle, but never off the screen. Also returns how far that was possible.
 pub fn aside(ctx: Ctx, s: (f32, f32), by: (f32, f32)) -> (Rect, (f32, f32)) {
     let m = middle(ctx, s);
@@ -612,6 +619,23 @@ mod tests {
             let panel = open.iter().find(|p| p.0 == i).unwrap().1;
             assert_eq!((panel.w, panel.h), size);
             assert!(panel.x >= margin && panel.right() <= ctx.w - margin);
+        }
+    }
+    #[test]
+    fn settings_follow_the_grip_across_displays() {
+        let grip = (0.75, 0.05);
+        for (w, h, size) in [(1920., 1080., (880., 620.)), (1536., 864., (880., 620.)), (800., 600., (776., 510.))] {
+            let (ctx, _) = screen(w, h);
+            let start = middle(ctx, size);
+            let pointer = (start.x + grip.0 * size.0, start.y + grip.1 * size.1);
+            assert_eq!(settings_offset(ctx, size, pointer, grip), (0., 0.));
+            let pos = (pointer.0 + 3., pointer.1 + 8.);
+            let (placed, _) = aside(ctx, size, settings_offset(ctx, size, pos, grip));
+            assert_eq!((placed.x + grip.0 * size.0, placed.y + grip.1 * size.1), pos);
+            for at in [(0., 0.), (w - 1., h - 1.)] {
+                let (r, _) = aside(ctx, size, settings_offset(ctx, size, at, grip));
+                assert!(on_screen(ctx, r));
+            }
         }
     }
     #[test]

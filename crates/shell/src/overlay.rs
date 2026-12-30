@@ -191,6 +191,8 @@ impl Side {
 #[derive(Default, Clone)]
 pub struct Shown {
     pub panel: Option<Panel>,
+    /// Present only while handing the settings page to another display.
+    pub settings_scroll: Option<f32>,
     pub menu: Option<Panel>,
     pub tip: Option<Panel>,
     /// The colour preview outlives hover and the bar itself.
@@ -808,13 +810,19 @@ impl Overlay {
                         }
                         Ok(s)
                     };
-                    let s = match make() {
+                    let mut s = match make() {
                         Ok(s) => s,
                         Err(e) => {
                             note(Err(e));
                             continue;
                         }
                     };
+                    if let Some(y) = shown.settings_scroll.filter(|_| matches!(p.what, What::Settings(_))) {
+                        note(s.page.restore_scroll(&cx, &p.what, y));
+                        note(s.glass.pop_in((r.cx() * self.scale, r.cy() * self.scale), Duration::ZERO));
+                        *slot = Some(s);
+                        continue;
+                    }
                     if let Some(from) = source_was.filter(|_| panel.as_ref().is_some_and(|open| open.what == p.what)) {
                         note(s.unfold(&cx, Some(from)));
                         *slot = Some(s);
@@ -834,6 +842,7 @@ impl Overlay {
                 (Some(_), None) => {
                     let s = slot.take().unwrap();
                     note(match s.what {
+                        What::Settings(_) if shown.settings_scroll.is_some() => s.glass.pop_out(Duration::ZERO),
                         What::StartFolder(_) => s.fold(motion, folder_icon),
                         _ => match source(&s.what, &self.bar) {
                             Some(to) => s.fold(motion, Some(to)),
