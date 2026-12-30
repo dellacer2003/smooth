@@ -101,6 +101,8 @@ pub enum Tick {
     Blinks,
     /// What was plugged in has had time to get its letter.
     Drives,
+    /// A maximised window can get the mouse move instead of the hidden bar.
+    CheckEdge,
     Reveal,
     /// A finger has rested long enough to mean the right button.
     Hold,
@@ -1064,10 +1066,25 @@ impl App {
                     self.close(false);
                 }
             }
+            Tick::CheckEdge => {
+                let (x, y) = self.pointer();
+                let blocked = |s: &Overlay| s.reveal_strip().is_some_and(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom) && wins::fills_at(x, y, s.m.id);
+                if !self.waiting(Tick::Reveal) && !self.in_tray_menu() && self.screens.iter().any(blocked) {
+                    // Use the usual dwell and recheck fullscreen before raising either window.
+                    self.after(Tick::Reveal, 30);
+                }
+                if self.visible && self.screens.iter().any(|s| s.reveal_strip().is_some()) {
+                    self.after(Tick::CheckEdge, 120);
+                }
+            }
             Tick::Reveal => {
                 // A window may have come into the corner by now.
                 self.look_around();
                 if let Some(s) = self.screens.iter().find(|s| s.side != Side::Here && !self.covered.contains(&s.m.id) && self.at_edge(s)) {
+                    // A completely hidden bar raises both windows in wake().
+                    if s.side != Side::Gone {
+                        s.raise();
+                    }
                     self.revealed = Some(s.m.id);
                     self.look_around();
                 }
@@ -2527,6 +2544,7 @@ impl App {
         let mut covered: Vec<isize> = vec![];
         let behind = wins::behind_desktop();
         let scaled = wins::scaled();
+        let mut check_edge = false;
         self.reached.clear();
         for s in &self.screens {
             let reaches = |w: &wins::Win| wins::reaches(w.hwnd, s.m.id, s.area(&self.st));
@@ -2540,6 +2558,8 @@ impl App {
                 || [Some(front).filter(|h| !behind.contains(h)), top].into_iter().flatten().any(|h| wins::fullscreen(h) == Some(s.m.id) && !wins::lies_over(h, s.input))
             {
                 covered.push(s.m.id);
+            } else if !check_edge && self.st.hide_on(s.m.id) != Hide::Never {
+                check_edge = [top, Some(front)].into_iter().flatten().any(|h| wins::fills(h, s.m.id));
             }
         }
         for s in &mut self.screens {
@@ -2592,6 +2612,13 @@ impl App {
             self.close(false);
         }
         self.aside();
+        // Another click inside the active window need not send a new activation event.
+        // Only sample the cursor while a maximised window can hide the strip.
+        if check_edge && self.visible && !self.run.hands_off && !self.run.mixer_only && self.screens.iter().any(|s| s.reveal_strip().is_some()) {
+            self.after(Tick::CheckEdge, 120);
+        } else {
+            self.cancel(Tick::CheckEdge);
+        }
     }
     /// Show as much of the bar on each screen as is wanted there.
     pub fn aside(&mut self) {

@@ -263,6 +263,11 @@ pub fn menu_of(process: u32, known: impl Fn(isize) -> bool) -> bool {
 pub fn root_owner(h: isize) -> isize {
     unsafe { id(GetAncestor(hwnd(h), GA_ROOTOWNER)) }
 }
+/// The window receiving the move can be a child of a maximised app on an inactive screen.
+pub fn fills_at(x: i32, y: i32, monitor: isize) -> bool {
+    let root = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
+    !root.is_invalid() && fills(id(root), monitor) && fullscreen(id(root)).is_none()
+}
 /// Every top-level window, seen or not.
 pub fn all() -> Vec<HWND> {
     unsafe extern "system" fn add(h: HWND, l: LPARAM) -> BOOL {
@@ -589,6 +594,11 @@ fn is_fullscreen_window(class: &str, style: WINDOW_STYLE, zoomed: bool, r: RECT,
     let resizable = style.contains(WS_THICKFRAME);
     let maximised = zoomed || style.contains(WS_MAXIMIZE);
     let framed = maximised && (resizable || style.contains(WS_CAPTION)) || resizable && !style.contains(WS_POPUP);
+    // The invisible resize frame of a maximised window extends beyond the monitor.
+    // A system-wide game notification must not turn this window into a fullscreen game.
+    if maximised && resizable && r.left < q.left && r.right > q.right && r.top < q.top && r.bottom > q.bottom {
+        return false;
+    }
     // Some games keep the frame of their window when they take the screen for themselves.
     !framed || exclusive()
 }
@@ -1105,7 +1115,9 @@ mod tests {
         assert!(is_fullscreen_window("Chrome_WidgetWin_1", WS_POPUP, false, screen, screen, || false));
         assert!(is_fullscreen_window("UnityWndClass", WINDOW_STYLE(0), false, screen, screen, || false));
         assert!(is_fullscreen_window("Chrome_WidgetWin_1", WS_MAXIMIZE | WS_SYSMENU, true, screen, screen, || false), "a video in a browser that was maximised");
-        assert!(!is_fullscreen_window("Chrome_WidgetWin_1", WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZE, true, over, screen, || false));
+        for exclusive in [false, true] {
+            assert!(!is_fullscreen_window("Chrome_WidgetWin_1", WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZE, true, over, screen, || exclusive));
+        }
         assert!(!is_fullscreen_window("Chrome_WidgetWin_1", WS_POPUP | WS_THICKFRAME | WS_MAXIMIZE, true, screen, screen, || false));
         assert!(!is_fullscreen_window("Chrome_WidgetWin_1", WS_THICKFRAME, false, screen, screen, || false));
         assert!(!is_fullscreen_window("IslandWindow", WS_POPUP, false, screen, screen, || false));

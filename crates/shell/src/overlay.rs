@@ -37,6 +37,16 @@ fn buttons(edge: Edge, scale: f32, whole: i32) -> i32 {
     ((if edge.upright() { BUTTONS_HIGH } else { BUTTONS } * scale).round() as i32).min(whole)
 }
 
+/// The same desktop pixels must trigger a hidden bar even if another window gets the mouse move.
+fn reveal_strip(m: &Monitor, edge: Edge, deep: i32, spared: i32) -> RECT {
+    let mut r = strip_rect(m, edge, deep);
+    match edge {
+        Edge::Right => r.top += spared,
+        _ => r.right -= spared,
+    }
+    r
+}
+
 /// Something open on a screen.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Panel {
@@ -1004,6 +1014,10 @@ impl Overlay {
         (2.0 * self.scale).round().max(2.0) as i32
     }
 
+    pub fn reveal_strip(&self) -> Option<RECT> {
+        (self.side != Side::Here && !self.kept_off).then(|| reveal_strip(&self.m, self.edge, self.strip(), self.spared))
+    }
+
     /// Take clicks exactly where there is glass.
     fn mask(&mut self, st: &State) {
         let k = self.scale;
@@ -1011,13 +1025,8 @@ impl Overlay {
         if self.covers {
             v.push((0, 0, self.m.w, self.m.h, 0));
         }
-        if !st.mixer_only && self.side != Side::Here && !self.kept_off {
-            // A thread at the edge brings the bar back.
-            let r = strip_rect(&Monitor { x: 0, y: 0, ..self.m.clone() }, self.edge, self.strip());
-            v.push(match self.edge {
-                Edge::Right => (r.left, r.top + self.spared, r.right, r.bottom, 0),
-                _ => (r.left, r.top, r.right - self.spared, r.bottom, 0),
-            });
+        if let Some(r) = self.reveal_strip().filter(|_| !st.mixer_only) {
+            v.push((r.left - self.m.x, r.top - self.m.y, r.right - self.m.x, r.bottom - self.m.y, 0));
         }
         if self.whole(st) {
             let r = self.band_place(st, 0.0);
@@ -1573,6 +1582,15 @@ mod tests {
         // It is back, so the next loss is a new one.
         assert!(!ask_again(&mut tries, false));
         assert!(ask_again(&mut tries, true));
+    }
+    #[test]
+    fn reveal_strip_stays_on_its_display_and_leaves_window_buttons_free() {
+        let mut m = Monitor { id: 2, name: String::new(), x: 0, y: 1080, w: 1920, h: 1080, scale: 1.25, primary: false };
+        assert_eq!(reveal_strip(&m, Edge::Bottom, 3, 0), RECT { left: 0, top: 2157, right: 1920, bottom: 2160 });
+        assert_eq!(reveal_strip(&m, Edge::Top, 3, 173), RECT { left: 0, top: 1080, right: 1747, bottom: 1083 });
+        (m.x, m.y) = (-1920, -120);
+        assert_eq!(reveal_strip(&m, Edge::Left, 3, 0), RECT { left: -1920, top: -120, right: -1917, bottom: 960 });
+        assert_eq!(reveal_strip(&m, Edge::Right, 3, 60), RECT { left: -3, top: -60, right: 0, bottom: 960 });
     }
     #[test]
     fn the_buttons_of_a_window_follow_the_scaling_of_its_screen() {
